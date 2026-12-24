@@ -17,6 +17,10 @@ def show(e, big: str, small: str, *, scores_only: bool = False) -> None:
     t = Table(box=None, show_header=False)
     t.add_row(f"match ({small}, trained)", f"{e['match_score']:.0%}")
     t.add_row(f"match ({small}, untrained)", f"{e['base_match']:.0%}")
+    if e["match_diff_low"] is not None and e["match_diff_high"] is not None:
+        lead = 100 * (e["match_score"] - e["base_match"])
+        low, high = 100 * e["match_diff_low"], 100 * e["match_diff_high"]
+        t.add_row("match lead (95% range)", f"{lead:+.1f} points ({low:+.1f} to {high:+.1f})")
     t.add_row("format valid", f"{e['format_valid']:.0%} ({big} {e['teacher_format']:.0%})")
     if e["median_generation_ms"] is not None:
         t.add_row("median generation time", f"{e['median_generation_ms']:.1f} ms")
