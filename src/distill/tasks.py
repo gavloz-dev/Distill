@@ -40,7 +40,8 @@ _not_tool = r"(?![^\S\r\n]+(?:parser|validator|linter|generator)s?\b)"
 _commit_message = rf"{_art}{_commit_adj}commit (?:message|msg)\b{_not_tool}"
 DETECTORS = {
     "commit-message": rf"{_p}(?:{_verb}\s+{_commit_message}"
-    rf"|summari[sz]e this diff as {_commit_message}|commit message (?:for|from)\b)",
+    rf"|summari[sz]e (?:this|the|these|my) (?:diff|changes?) (?:as|in|into) {_commit_message}"
+    r"|commit message (?:for|from)\b)",
     "pr-description": rf"{_p}{_verb}\s+{_art}{_adj}(?:pr|pull request) (?:description|body|summary)\b{_not_tool}",
     "changelog": rf"{_p}{_verb}\s+{_art}{_adj}changelog entr(?:y|ies)\b{_not_tool}",
     "release-notes": rf"{_p}{_verb}\s+{_art}{_adj}release notes\b{_not_tool}",
