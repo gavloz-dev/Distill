@@ -102,6 +102,11 @@ def test_detectors(text, want):
         ("Write a git commit message for this diff", "commit-message"),
         ("Write a one line commit message", "commit-message"),
         ("Summarize this diff as a commit message", "commit-message"),
+        ("Summarize these changes as a commit message", "commit-message"),
+        ("Summarize the diff in a commit message", "commit-message"),
+        ("Please summarise my changes into a concise git commit message", "commit-message"),
+        ("Summarize this change in a one line commit message", "commit-message"),
+        ("Summarize my diff into a commit msg", "commit-message"),
         ("Write a one-line commit message", "commit-message"),
         ("Please generate a concise git commit msg", "commit-message"),
         ("Could you draft a one line conventional git commit message?", "commit-message"),
@@ -112,6 +117,11 @@ def test_detectors(text, want):
         ),
         ("Summarize this diff", "explain"),
         ("Summarize the changes in this file", "explain"),
+        ("Summarize these changes", "explain"),
+        ("Summarize my diff", "explain"),
+        ("Summarize the changes into a commit message parser", "explain"),
+        ("Summarize these changes in a commit message generator", "explain"),
+        ("Explain how to summarize these changes as a commit message", "explain"),
         ("Explain how to write a git commit message", "explain"),
         ("Write tests for the git commit message parser", "unit-test"),
         ("Write a git commit message parser in Python", None),
@@ -287,13 +297,14 @@ def test_commit_message_prompt_variants_group_with_existing_examples(db):
         add(db, anth("Write a git commit message for this diff")),
         add(db, anth("Write a one line commit message")),
         add(db, anth("Summarize this diff as a commit message")),
+        add(db, anth("Summarize these changes as a commit message")),
     ]
     summaries = [add(db, anth("Summarize this diff")), add(db, anth("Summarize the changes in this file"))]
 
     def no_embed(_texts):
         pytest.fail("all of these prompts should match built-in detectors")
 
-    assert tasks.group(db, 0.15, no_embed) == 6
+    assert tasks.group(db, 0.15, no_embed) == 7
     assert names(db) == {cid: "commit-message" for cid in [first, *messages]} | {
         cid: "explain" for cid in summaries
     }
