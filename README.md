@@ -135,7 +135,11 @@ it still includes model names.
 
 - **match**: how close the trained model's answers are to the cloud model's, by
   embedding similarity (local, free). The untrained base model is scored the same
-  way and the trained one has to beat it, so a pass means training actually helped.
+  way and the trained one has to beat it. The match lead is reported in percentage
+  points with a 95% bootstrap interval from the paired held-out examples. A range
+  spanning zero suggests the observed improvement could be luck. The interval is
+  informational only and does not change readiness; older evaluations and those
+  with fewer than two held-out examples have no interval.
 - **format**: task checks include the length of a commit message's subject,
   whether a PR description opens with text rather than a heading or code fence,
   and whether a Python function or class has a docstring. Tasks without a
