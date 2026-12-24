@@ -72,7 +72,9 @@ create table if not exists evals (
     median_generation_ms real,
     passed integer not null,
     reasons text not null,
-    samples_json text not null
+    samples_json text not null,
+    match_diff_low real,
+    match_diff_high real
 );
 
 create table if not exists events (
@@ -112,8 +114,13 @@ def connect(p: Path | None = None) -> sqlite3.Connection:
             _rebuild_captures(db)
         if "fp" not in {r[1] for r in db.execute("pragma table_info(runs)")}:  # added in 0.1.4
             db.execute("alter table runs add column fp text")
-        if "median_generation_ms" not in {r[1] for r in db.execute("pragma table_info(evals)")}:
+        eval_columns = {r[1] for r in db.execute("pragma table_info(evals)")}
+        if "median_generation_ms" not in eval_columns:
             db.execute("alter table evals add column median_generation_ms real")
+        if "match_diff_low" not in eval_columns:
+            db.execute("alter table evals add column match_diff_low real")
+        if "match_diff_high" not in eval_columns:
+            db.execute("alter table evals add column match_diff_high real")
         # up to 0.1.3 the event log kept the whole Slack webhook URL, which is its credential
         db.execute("update events set detail = 'slack' where kind = 'notified' and detail like 'slack://%'")
         db.commit()

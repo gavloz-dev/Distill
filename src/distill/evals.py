@@ -55,11 +55,25 @@ def _model(db: sqlite3.Connection, cid: int) -> str | None:
     return row[0] if row else None  # pruned while we were generating
 
 
-def _sim(a: list[str], b: list[str], emb) -> float:
+def _sim(a: list[str], b: list[str], emb) -> np.ndarray:
+    """Cosine similarity for each aligned answer pair."""
     va, vb = (np.asarray(emb(x), dtype=np.float32) for x in (a, b))
     va /= np.linalg.norm(va, axis=1, keepdims=True).clip(1e-9)
     vb /= np.linalg.norm(vb, axis=1, keepdims=True).clip(1e-9)
-    return float(np.mean(np.sum(va * vb, axis=1)))
+    return np.sum(va * vb, axis=1)
+
+
+def _match_interval(student: np.ndarray, base: np.ndarray) -> tuple[float | None, float | None]:
+    """95% percentile bootstrap interval for the mean paired match difference."""
+    if len(student) < 2:
+        return None, None
+    # Draw whole examples, not separate trained and untrained samples. A local
+    # fixed seed makes repeated readings reproducible. Keep only one draw at a time.
+    differences = student.astype(np.float64) - base
+    rng = np.random.default_rng(0)
+    means = [float(rng.choice(differences, size=len(differences)).mean()) for _ in range(5000)]
+    low, high = np.percentile(means, [2.5, 97.5])
+    return float(low), float(high)
 
 
 def evaluate(
@@ -98,10 +112,13 @@ def evaluate(
     base = [gen(repo, None, train.shorten(t, tok), cap, precision=run["precision"]) for _, t, _ in ho]
 
     name = task["key"].removeprefix("builtin:")
+    student_match = _sim(student, teacher, emb)
+    base_match = _sim(base, teacher, emb)
+    match_diff_low, match_diff_high = _match_interval(student_match, base_match)
     s = Scores(
         n=len(ho),
-        match=_sim(student, teacher, emb),
-        base=_sim(base, teacher, emb),
+        match=float(np.mean(student_match)),
+        base=float(np.mean(base_match)),
         fmt=sum(checks.valid(name, x, teacher) for x in student) / len(ho),
         teacher_fmt=sum(checks.valid(name, x, teacher) for x in teacher) / len(ho),
         median_generation_ms=statistics.median(generation_times),
@@ -121,11 +138,12 @@ def evaluate(
         ][:SAMPLES]
         eid = db.execute(
             "insert into evals (run_id, created_at, match_score, base_match, format_valid, teacher_format,"
-            " runs_ok, teacher_runs_ok, n_holdout, passed, reasons, samples_json, median_generation_ms)"
-            " values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " runs_ok, teacher_runs_ok, n_holdout, passed, reasons, samples_json, median_generation_ms,"
+            " match_diff_low, match_diff_high) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 run["id"], time.time(), s.match, s.base, s.fmt, s.teacher_fmt, s.runs_ok, s.teacher_runs_ok,
                 s.n, not why, json.dumps(why), json.dumps(samples), s.median_generation_ms,
+                match_diff_low, match_diff_high,
             ),
         ).lastrowid  # fmt: skip
     after(db, cfg, tid, task["name"], s, why)
