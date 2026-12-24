@@ -211,6 +211,97 @@ def status(db, tid):
     return db.execute("select status from tasks where id = ?", (tid,)).fetchone()[0]
 
 
+def test_sim_retains_each_cosine_and_handles_zero_vectors():
+    vectors = {"a": [2.0, 0.0], "b": [0.0, 3.0], "c": [-1.0, 0.0], "d": [0.0, 0.0]}
+    actual = evals._sim(["a", "b", "c", "d"], ["a"] * 4, lambda texts: [vectors[t] for t in texts])
+    np.testing.assert_array_equal(actual, [1.0, 0.0, -1.0, 0.0])
+
+
+def test_match_interval_resamples_pairs():
+    # Every trained score improves its paired base score by 1/8; resampling the two
+    # populations independently would introduce variability that does not exist.
+    base = np.tile([0.25, 0.75], 20)
+    assert evals._match_interval(base + 0.125, base) == pytest.approx((0.125, 0.125))
+    assert evals._match_interval(base, base + 0.125) == pytest.approx((-0.125, -0.125))
+    assert evals._match_interval(base, base) == pytest.approx((0.0, 0.0))
+
+
+def test_match_interval_small_lead_can_cross_zero():
+    base = np.full(40, 0.5)
+    student = np.array([0.8] * 19 + [0.3] * 21)
+    low, high = evals._match_interval(student, base)
+    assert low < 0 < high  # observed lead is only 3.75 percentage points
+    assert -0.2 < low < high < 0.3
+    assert (low, high) == evals._match_interval(student, base)
+
+
+def test_match_interval_one_example_has_no_range():
+    assert evals._match_interval(np.array([0.8]), np.array([0.5])) == (None, None)
+
+
+def test_evaluate_reports_uncertainty_without_changing_readiness(env, monkeypatch):
+    db, _cfg, tid, _sent = env
+    # Stable example order: an approximately even mixture of +0.3 and -0.2
+    # improvements, so the aggregate lead is positive but its interval spans zero.
+    examples = evals.train.examples(db, tid, "holdout")
+    by_prompt = {prompt: i for i, (_, prompt, _) in enumerate(examples)}
+
+    def generate(repo, adapter, msgs, cap, precision):
+        i = by_prompt[msgs[0]["content"]]
+        return f"Fix trained {i}" if adapter else "Fix baseline"
+
+    def embeddings(texts):
+        vecs = []
+        for text in texts:
+            if text == "Fix baseline":
+                cosine = 0.5
+            elif text.startswith("Fix trained"):
+                cosine = 0.8 if int(text.split()[-1]) % 2 == 0 else 0.3
+            else:
+                cosine = 1.0
+            vecs.append([cosine, (1 - cosine * cosine) ** 0.5])
+        return np.array(vecs)
+
+    monkeypatch.setattr(evals.engine, "generate", generate)
+    monkeypatch.setattr(evals.engine, "tokenizer", lambda repo: Tok())
+    monkeypatch.setattr(evals.tasks, "embed", embeddings)
+    runner = CliRunner()
+    summary = runner.invoke(app, ["eval", "commit-message", "--scores-only"])
+    assert summary.exit_code == 0, summary.output
+    row = evals.latest(db, tid)
+    expected = np.mean([0.8 if i % 2 == 0 else 0.3 for i in range(len(examples))])
+    assert row["match_score"] == pytest.approx(expected)
+    assert row["base_match"] == pytest.approx(0.5)
+    assert row["n_holdout"] >= 30 and row["passed"] == 1 and status(db, tid) == "ready"
+    assert row["match_diff_low"] < 0 < row["match_diff_high"]
+    assert "95%" in summary.output and "points" in summary.output and "READY" in summary.output
+    lead = 100 * (row["match_score"] - row["base_match"])
+    interval = (
+        f"{lead:+.1f} points ({100 * row['match_diff_low']:+.1f} to {100 * row['match_diff_high']:+.1f})"
+    )
+    assert interval in summary.output and "example 1" not in summary.output
+    full = runner.invoke(app, ["eval", "commit-message"])
+    assert full.exit_code == 0, full.output
+    assert interval in full.output and "example 1" in full.output
+    assert evals.latest(db, tid)["id"] == row["id"]  # reading the saved interval does not rerun evaluation
+
+
+def test_eval_cli_omits_range_for_saved_legacy_eval(env, monkeypatch):
+    db, _cfg, tid, _sent = env
+    run = evals.train.last_run(db, tid)
+    db.execute(
+        "insert into evals (run_id, created_at, match_score, base_match, format_valid, teacher_format,"
+        " n_holdout, passed, reasons, samples_json) values (?, 1, 0.55, 0.51, 1, 1, 40, 1, '[]', '[]')",
+        (run["id"],),
+    )
+    db.commit()
+    monkeypatch.setattr(evals, "evaluate", lambda *a, **k: pytest.fail("must not rerun a historical eval"))
+    result = CliRunner().invoke(app, ["eval", "commit-message", "--scores-only"])
+    assert result.exit_code == 0, result.output
+    assert "55%" in result.output and "51%" in result.output and "READY" in result.output
+    assert "95% range" not in result.output and "points" not in result.output
+
+
 def test_evaluate_ready_notifies_once(env):
     db, cfg, tid, sent = env
     q = {"emb": emb, "tok": Tok(), "log": lambda s: None}
@@ -218,6 +309,7 @@ def test_evaluate_ready_notifies_once(env):
     e = db.execute("select * from evals where id = ?", (eid,)).fetchone()
     assert e["passed"] == 1
     assert (e["match_score"], e["base_match"], e["format_valid"]) == (1.0, 0.0, 1.0)
+    assert (e["match_diff_low"], e["match_diff_high"]) == (1.0, 1.0)
     assert e["n_holdout"] >= 30 and len(json.loads(e["samples_json"])) == 5
     assert status(db, tid) == "ready"
     assert len(sent) == 1 and "commit-message is ready" in sent[0]
@@ -245,7 +337,7 @@ def test_evaluate_persists_median_student_generation_time(env, monkeypatch):
     assert row["median_generation_ms"] == pytest.approx(statistics.median(range(1, n + 1)))
 
 
-def test_connect_adds_median_generation_column_to_existing_database(tmp_path):
+def test_connect_adds_new_eval_columns_to_existing_database(tmp_path):
     path = tmp_path / "old.db"
     with sqlite3.connect(path) as old_db:
         old_db.execute(
@@ -254,14 +346,18 @@ def test_connect_adds_median_generation_column_to_existing_database(tmp_path):
             " teacher_format real not null, runs_ok real, teacher_runs_ok real, n_holdout integer not null,"
             " passed integer not null, reasons text not null, samples_json text not null)"
         )
+        old_db.execute("insert into evals values (1, 1, 1, 0.55, 0.51, 1, 1, null, null, 40, 1, '[]', '[]')")
 
-    db = store.connect(path)
-    try:
-        columns = {row[1] for row in db.execute("pragma table_info(evals)")}
-    finally:
-        db.close()
-
-    assert "median_generation_ms" in columns
+    for _ in range(2):
+        db = store.connect(path)
+        try:
+            columns = {row[1] for row in db.execute("pragma table_info(evals)")}
+            assert {"median_generation_ms", "match_diff_low", "match_diff_high"} <= columns
+            row = db.execute("select * from evals where id = 1").fetchone()
+            assert (row["match_score"], row["base_match"], row["passed"]) == (0.55, 0.51, 1)
+            assert row["match_diff_low"] is None and row["match_diff_high"] is None
+        finally:
+            db.close()
 
 
 def test_evaluate_not_ready_when_no_better_than_base(env):
